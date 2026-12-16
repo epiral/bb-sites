@@ -15,17 +15,35 @@
 async function(args) {
   let username = args.username;
   if (!username) {
-    // /api/me.json no longer returns user info (2025+).
-    // Extract user ID from cookie, then resolve username.
-    const idMatch = document.cookie.match(/t2_([a-z0-9]+)_/);
-    if (!idMatch) return {error: 'Cannot determine username', hint: 'Provide username or log in to reddit.com'};
-    const userId = 't2_' + idMatch[1];
-    const idResp = await fetch('/api/user_data_by_account_ids.json?ids=' + userId, {credentials: 'include'});
-    if (idResp.ok) {
-      const idData = await idResp.json();
-      username = idData[userId]?.name;
+    // 登录态取用户名：/api/me.json 可直接拿 data.name（旧版靠 document.cookie 的 t2_ 前缀，
+    // 该 cookie 是 HttpOnly，页内读不到，见 #119）。
+    try {
+      const meResp = await fetch('/api/me.json', {credentials: 'include'});
+      if (meResp.ok) {
+        const me = await meResp.json();
+        username = me?.data?.name || null;
+      }
+    } catch (e) {
+      // 忽略，继续走下面的兜底
     }
-    if (!username) return {error: 'Cannot determine username', hint: 'Provide username or log in to reddit.com'};
+    if (!username) {
+      // 兜底：/user/me/submitted.json 直接用登录态，帖子作者即当前用户名
+      try {
+        const mineResp = await fetch('/user/me/submitted.json?limit=1&raw_json=1', {credentials: 'include'});
+        if (mineResp.ok) {
+          const mine = await mineResp.json();
+          username = mine?.data?.children?.[0]?.data?.author || null;
+        }
+      } catch (e) {
+        // 忽略，落到下面的明确报错
+      }
+    }
+    if (!username) {
+      return {
+        error: 'Cannot determine username',
+        hint: '请在 reddit.com 登录后重试，或显式传入用户名：bb-browser site reddit/posts <username>'
+      };
+    }
   }
 
   let after = null, allPosts = [], page = 0;

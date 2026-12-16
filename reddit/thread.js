@@ -57,7 +57,9 @@ async function(args) {
       }
       if (child.kind !== 't1') continue;
       const c = child.data;
-      result.push({id: c.name, parent_id: c.parent_id, author: c.author, score: c.score, body: c.body, depth});
+      // url 与 reddit/context 的 URL 入参配对：可直接喂给 reddit/context
+      result.push({id: c.name, parent_id: c.parent_id, author: c.author, score: c.score, body: c.body, depth,
+        url: c.permalink ? 'https://www.reddit.com' + c.permalink : null});
       if (c.replies?.data?.children) {
         if (depth >= depthLimit) stats.depth_truncated += c.replies.data.children.length;
         else

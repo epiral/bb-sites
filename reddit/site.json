@@ -14,7 +14,7 @@
       "timeout_class": "standard"
     },
     "hot": {
-      "description": "Fetch hot Reddit posts",
+      "description": "Fetch hot Reddit posts (parsed from old.reddit.com HTML)",
       "auth": "optional",
       "profile": "required",
       "side_effect": "read_only",
