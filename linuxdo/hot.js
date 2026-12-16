@@ -19,6 +19,69 @@ async function(args) {
     ? args.period
     : "daily";
 
+  const CHALLENGE_RE = /Just a moment|请稍候|__cf_chl|cf-chl|challenge-platform|cf_chl_opt|Checking your browser|Verify you are human|Attention Required! \| Cloudflare/i;
+
+  const cloudflareResult = () => ({
+    error: 'Cloudflare verification required',
+    hint: 'Open https://linux.do in bb-browser and wait for the Cloudflare check to finish (page title returns to normal), then retry',
+    action: 'bb-browser open https://linux.do'
+  });
+
+  const looksLikeHtml = (contentType, body) =>
+    /text\/html/i.test(contentType || '') || /^\s*</.test(body || '');
+
+  const isChallenge = (status, contentType, body) =>
+    (status < 200 || status >= 300 || looksLikeHtml(contentType, body)) &&
+    CHALLENGE_RE.test(body || '');
+
+  const fetchEndpoint = async (url) => {
+    try {
+      const resp = await fetch(url, {
+        credentials: 'include',
+        headers: {
+          'accept': 'application/json, text/plain, */*',
+          'x-requested-with': 'XMLHttpRequest'
+        }
+      });
+      const status = resp.status;
+      const contentType = resp.headers && typeof resp.headers.get === 'function'
+        ? resp.headers.get('content-type')
+        : '';
+      let body = '';
+      try {
+        body = await resp.text();
+      } catch (e) {
+        return { ok: false, url, status, error: 'Failed to read response body: ' + (e && e.message ? e.message : String(e)) };
+      }
+      if (isChallenge(status, contentType, body)) {
+        return { ok: false, url, status, challenge: true, error: 'Cloudflare challenge response' };
+      }
+      if (!resp.ok) {
+        return { ok: false, url, status, error: 'HTTP ' + status };
+      }
+      let data;
+      try {
+        data = JSON.parse(body);
+      } catch (e) {
+        return {
+          ok: false,
+          url,
+          status,
+          error: looksLikeHtml(contentType, body) ? 'Unexpected HTML response instead of JSON' : 'Invalid JSON response'
+        };
+      }
+      if (!data || typeof data !== 'object') {
+        return { ok: false, url, status, error: 'Unexpected JSON payload' };
+      }
+      return { ok: true, url, status, data };
+    } catch (e) {
+      return { ok: false, url, status: null, error: 'Network request failed: ' + (e && e.message ? e.message : String(e)) };
+    }
+  };
+
+  const endpointLabel = (url) =>
+    url.includes('/top.json') ? 'top' : url.includes('/latest.json') ? 'latest' : url;
+
   const endpoints = [
     `https://linux.do/top.json?period=${period}`,
     "https://linux.do/latest.json"
@@ -26,30 +89,48 @@ async function(args) {
 
   let data = null;
   let source = null;
-  let lastStatus = null;
+  const failures = [];
 
   for (const url of endpoints) {
-    const resp = await fetch(url, {
-      credentials: 'include',
-      headers: {
-        'accept': 'application/json, text/plain, */*',
-        'x-requested-with': 'XMLHttpRequest'
-      }
-    });
+    const res = await fetchEndpoint(url);
 
-    if (resp.ok) {
-      data = await resp.json();
+    if (res.challenge) {
+      return cloudflareResult();
+    }
+
+    if (res.ok) {
+      data = res.data;
       source = url;
       break;
     }
 
-    lastStatus = resp.status;
+    failures.push({ url, status: res.status, error: res.error });
   }
 
   if (!data) {
+    const statuses = failures.map((f) => ({
+      endpoint: endpointLabel(f.url),
+      url: f.url,
+      status: f.status,
+      error: f.error
+    }));
+    const summary = failures
+      .map((f) => `${endpointLabel(f.url)}: ${f.error}`)
+      .join('; ');
+    const onlyNetworkErrors = failures.every((f) => f.status == null);
+
+    if (onlyNetworkErrors) {
+      return {
+        error: 'Network request to linux.do failed',
+        hint: `Could not reach linux.do (${summary}). Open https://linux.do in bb-browser, confirm the page loads, then retry.`,
+        statuses
+      };
+    }
+
     return {
-      error: 'HTTP ' + (lastStatus || 403),
-      hint: 'Open https://linux.do in your browser first, ensure you are logged in if required, then retry.'
+      error: 'Request blocked by linux.do',
+      hint: `linux.do returned no usable JSON (${summary}). Open https://linux.do in bb-browser, wait for the page to load normally, check your account access if the site restricts it, then retry.`,
+      statuses
     };
   }
 
