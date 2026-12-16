@@ -2,7 +2,8 @@
 {
   "name": "hackernews/thread",
   "description": "获取 Hacker News 帖子的评论树",
-  "domain": "news.ycombinator.com",
+  "domain": "hacker-news.firebaseio.com",
+  "startPath": "/v0/topstories.json",
   "args": {
     "id": {"required": true, "description": "HN item ID or URL"},
     "depth": {"required": false, "description": "Comment tree depth (default: 2, max: 5)"}
@@ -36,7 +37,16 @@ async function(args) {
   const stats = {deleted_dead: 0, depth_truncated: 0, child_limit_truncated: 0};
 
   const itemUrl = 'https://hacker-news.firebaseio.com/v0/item/' + itemId + '.json';
-  const resp = await fetch(itemUrl);
+  let resp;
+  try {
+    resp = await fetch(itemUrl);
+  } catch (err) {
+    return {
+      error: 'Fetch failed: ' + (err && err.message ? err.message : String(err)),
+      hint: 'Request to ' + itemUrl + ' failed; the adapter must run in a hacker-news.firebaseio.com origin context',
+      url: itemUrl
+    };
+  }
   if (!resp.ok) return {error: 'HTTP ' + resp.status};
   const item = await resp.json();
   if (!item) return {error: 'Item not found', hint: 'Check the ID: ' + itemId};

@@ -2,7 +2,8 @@
 {
   "name": "hackernews/top",
   "description": "获取 Hacker News 当前热门帖子",
-  "domain": "news.ycombinator.com",
+  "domain": "hacker-news.firebaseio.com",
+  "startPath": "/v0/topstories.json",
   "args": {
     "count": {"required": false, "description": "Number of posts (default: 20, max: 50)"}
   },
@@ -28,7 +29,16 @@ async function(args) {
   const count = Math.min(Math.max(Number.isFinite(parsedCount) ? parsedCount : 20, 1), 50);
 
   const topUrl = 'https://hacker-news.firebaseio.com/v0/topstories.json';
-  const resp = await fetch(topUrl);
+  let resp;
+  try {
+    resp = await fetch(topUrl);
+  } catch (err) {
+    return {
+      error: 'Fetch failed: ' + (err && err.message ? err.message : String(err)),
+      hint: 'Request to ' + topUrl + ' failed; the adapter must run in a hacker-news.firebaseio.com origin context',
+      url: topUrl
+    };
+  }
   if (!resp.ok) return {error: 'HTTP ' + resp.status};
   const ids = await resp.json();
   if (!Array.isArray(ids)) return {error: 'Unexpected response', hint: 'HN Firebase topstories response was not a list'};
@@ -36,9 +46,13 @@ async function(args) {
   const selected = ids.slice(0, count);
   const items = await Promise.all(selected.map(async id => {
     const itemUrl = 'https://hacker-news.firebaseio.com/v0/item/' + id + '.json';
-    const itemResp = await fetch(itemUrl);
-    if (!itemResp.ok) return null;
-    return await itemResp.json();
+    try {
+      const itemResp = await fetch(itemUrl);
+      if (!itemResp.ok) return null;
+      return await itemResp.json();
+    } catch (err) {
+      return null;
+    }
   }));
 
   const stats = {fetch_missing: 0, deleted_dead: 0, non_story: 0, missing_title: 0};
