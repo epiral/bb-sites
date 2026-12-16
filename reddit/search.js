@@ -54,7 +54,7 @@ async function(args) {
   if (!resp.ok) {
     // 列表类 .json 端点对浏览器会话一律 403（#114）；search 改走 DOM 解析属范围外，
     // 这里只把误导性的“请先登录”提示换成可执行的提示。
-    if (resp.status === 403) return {error: 'HTTP 403', hint: 'Reddit 拦截了列表请求，请确认已在 old.reddit.com 登录后重试（搜索暂仍走 JSON 端点，可改用 reddit/hot）'};
+    if (resp.status === 403) return {error: 'HTTP 403', hint: 'Reddit 拦截了列表请求（登录与否都可能被挡），请稍后重试或改用 reddit/hot'};
     return {error: 'HTTP ' + resp.status, hint: resp.status === 404 ? 'Subreddit not found' : 'API error'};
   }
   const d = await resp.json();

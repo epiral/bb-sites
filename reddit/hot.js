@@ -26,22 +26,32 @@ async function(args) {
 
   const resp = await fetch(url, {credentials: 'include'});
   if (!resp.ok) {
-    if (resp.status === 403) return {error: 'HTTP 403', hint: 'Reddit 拦截了列表请求，请确认已在 old.reddit.com 登录后重试'};
+    // 403 与登录态无关（#114 已证伪「请先登录」）：Reddit 对浏览器会话的列表请求登录与否都可能被挡
+    if (resp.status === 403) return {error: 'HTTP 403', hint: 'Reddit 拦截了列表请求（登录与否都可能被挡），请稍后重试或改用 reddit/thread'};
     if (resp.status === 404) return {error: 'HTTP 404', hint: 'Subreddit not found' + (sub ? ': r/' + sub : '')};
     return {error: 'HTTP ' + resp.status, hint: 'Reddit 列表页请求失败（HTTP ' + resp.status + '），请稍后重试'};
   }
 
   const html = await resp.text();
   const doc = new DOMParser().parseFromString(html, 'text/html');
+  // www.reddit.com 的新版页面没有 #siteTable：adapter 的 domain 是 old.reddit.com，
+  // 若调用方把 --tab 指到 www 标签页，这里要给出换 tab 的可执行提示。
+  if (!doc.querySelector('#siteTable')) {
+    return {
+      error: 'Not an old.reddit listing page',
+      hint: 'hot 需要 old.reddit.com 标签页（adapter domain=old.reddit.com），请直接运行 bb-browser site reddit/hot 让 runner 选择/创建 old.reddit 标签页'
+    };
+  }
   // 只取 link 类帖子（t3_*）：板块不存在时 old.reddit 会返回“板块搜索结果”页，
   // 里面是 t5_* 的 .thing.subreddit，不能当成帖子。
-  const rows = Array.from(doc.querySelectorAll('#siteTable .thing.link:not(.promotedlink)'))
-    .filter((el) => (el.getAttribute('data-fullname') || '').startsWith('t3_'))
-    .slice(0, count);
+  const allRows = Array.from(doc.querySelectorAll('#siteTable .thing.link:not(.promotedlink)'))
+    .filter((el) => (el.getAttribute('data-fullname') || '').startsWith('t3_'));
+  const rows = allRows.slice(0, count);
 
   const posts = rows.map((el, i) => {
     const domain = el.getAttribute('data-domain') || '';
     const permalink = el.getAttribute('data-permalink') || '';
+    const rawUrl = el.getAttribute('data-url') || null;
     const titleEl = el.querySelector('a.title');
     const flairEl = el.querySelector('.linkflairlabel');
     const score = parseInt(el.getAttribute('data-score'), 10);
@@ -56,7 +66,8 @@ async function(args) {
       score: Number.isFinite(score) ? score : null,
       num_comments: Number.isFinite(comments) ? comments : 0,
       created_utc: Number.isFinite(ts) ? Math.floor(ts / 1000) : null,
-      url: el.getAttribute('data-url'),
+      // self 帖的 data-url 是站内相对路径（/r/...），旧 JSON 端点给的是绝对 URL，这里补齐保持一致
+      url: rawUrl ? (rawUrl.startsWith('/') ? 'https://www.reddit.com' + rawUrl : rawUrl) : null,
       permalink: permalink ? 'https://www.reddit.com' + permalink : null,
       // 列表页不内联 self post 正文，预览留空（正文请走 reddit/thread）
       selftext_preview: '',
@@ -73,14 +84,11 @@ async function(args) {
     return {error: 'No posts parsed', hint: '该板块可能为空或不可见，或 old.reddit.com 列表页结构已变化'};
   }
 
-  // 翻页沿用 old.reddit 的 count/after：after 取“下一页”链接里的 fullname
+  // 翻页沿用 old.reddit 的 count/after，但 after 必须取「实际返回的最后一条」：
+  // HTML 的“下一页”链接指向整页第 25 条，count 截断后直接用它会让第 count+1..25 条被永久跳过。
   const nextEl = doc.querySelector('.next-button a') || doc.querySelector('a[rel~="next"]');
-  let after = null;
-  if (nextEl) {
-    const href = nextEl.getAttribute('href') || '';
-    const m = href.match(/[?&]after=([^&]+)/);
-    after = m ? decodeURIComponent(m[1]) : posts[posts.length - 1].id;
-  }
+  const hasMore = allRows.length > rows.length || Boolean(nextEl);
+  const after = hasMore && posts.length ? posts[posts.length - 1].id : null;
 
   return {
     subreddit: sub || 'front page',
