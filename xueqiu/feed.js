@@ -15,9 +15,17 @@
 async function(args) {
   var page = parseInt(args.page) || 1;
   var count = Math.min(parseInt(args.count) || 20, 50);
-  var resp = await fetch('https://xueqiu.com/v4/statuses/home_timeline.json?page=' + page + '&count=' + count, {credentials: 'include'});
-  if (!resp.ok) return {error: 'HTTP ' + resp.status, hint: 'Not logged in?'};
-  var d = await resp.json();
+  var path = '/v4/statuses/home_timeline.json?page=' + page + '&count=' + count;
+  var res = await xueqiuJson(path);
+  if (!res.ok) {
+    return {
+      error: res.error,
+      url: res.url,
+      status: res.status,
+      hint: res.status === 400 ? '请先在浏览器登录 xueqiu.com 后重试' : 'Not logged in or request blocked?'
+    };
+  }
+  var d = res.data;
 
   var strip = function(html) {
     return (html || '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim();

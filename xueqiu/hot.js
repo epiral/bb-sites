@@ -13,9 +13,10 @@
 
 async function(args) {
   var count = Math.min(parseInt(args.count) || 20, 50);
-  var resp = await fetch('https://xueqiu.com/statuses/hot/listV3.json?source=hot&page=1', {credentials: 'include'});
-  if (!resp.ok) return {error: 'HTTP ' + resp.status, hint: 'Not logged in?'};
-  var d = await resp.json();
+  var path = '/statuses/hot/listV3.json?source=hot&page=1';
+  var res = await xueqiuJson(path);
+  if (!res.ok) return {error: res.error, url: res.url, status: res.status, hint: 'Not logged in or request blocked?'};
+  var d = res.data;
   var list = (d.list || []).slice(0, count);
 
   var strip = function(html) {

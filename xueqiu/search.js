@@ -15,9 +15,12 @@
 async function(args) {
   if (!args.query) return {error: 'Missing argument: query'};
   var count = Math.min(parseInt(args.count) || 10, 20);
-  var resp = await fetch('https://xueqiu.com/stock/search.json?code=' + encodeURIComponent(args.query) + '&size=' + count, {credentials: 'include'});
-  if (!resp.ok) return {error: 'HTTP ' + resp.status, hint: 'Not logged in?'};
-  var d = await resp.json();
+  // /stock/search.json redirects to /query/v1/search/stock.json; the redirect
+  // fails in page XHR/fetch, so call the canonical endpoint directly.
+  var path = '/query/v1/search/stock.json?code=' + encodeURIComponent(args.query) + '&size=' + count;
+  var res = await xueqiuJson(path);
+  if (!res.ok) return {error: res.error, url: res.url, status: res.status, hint: 'Not logged in or request blocked?'};
+  var d = res.data;
   var stocks = (d.stocks || []).map(function(s) {
     var symbol = '';
     if (s.exchange === 'SH' || s.exchange === 'SZ' || s.exchange === 'BJ') {
