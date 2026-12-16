@@ -274,7 +274,10 @@ test("hackernews top covers invalid and network paths without live fetch", async
   });
 
   const networkAdapter = await loadAdapter("hackernews/top.js", async () => { throw new Error("network down"); });
-  await assert.rejects(() => networkAdapter({ count: "1" }), /network down/);
+  const networkResult = plain(await networkAdapter({ count: "1" }));
+  assert.equal(networkResult.error, "Fetch failed: network down");
+  assert.equal(networkResult.url, "https://hacker-news.firebaseio.com/v0/topstories.json");
+  assert.match(networkResult.hint, /https:\/\/hacker-news\.firebaseio\.com\/v0\/topstories\.json/);
 });
 
 test("hackernews thread omits deleted/dead and reports proven partial depth truncation", async () => {
@@ -397,7 +400,10 @@ test("hackernews thread covers invalid and network paths", async () => {
   });
 
   const networkAdapter = await loadAdapter("hackernews/thread.js", async () => { throw new Error("network down"); });
-  await assert.rejects(() => networkAdapter({ id: "999" }), /network down/);
+  const networkResult = plain(await networkAdapter({ id: "999" }));
+  assert.equal(networkResult.error, "Fetch failed: network down");
+  assert.equal(networkResult.url, "https://hacker-news.firebaseio.com/v0/item/999.json");
+  assert.match(networkResult.hint, /https:\/\/hacker-news\.firebaseio\.com\/v0\/item\/999\.json/);
 });
 
 test("reddit search returns listing data, after cursor, optional auth and redacted envelope", async () => {
