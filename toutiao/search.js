@@ -3,7 +3,7 @@
   "name": "toutiao/search",
   "description": "今日头条搜索 (Toutiao search: title, snippet, source)",
   "domain": "so.toutiao.com",
-  "startPath": "/search",
+  "startPath": "/search?keyword=",
   "args": {
     "query": {"required": true, "description": "搜索关键词"},
     "count": {"required": false, "description": "返回结果数量 (默认 10, 最多 20)"}
