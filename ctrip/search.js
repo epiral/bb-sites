@@ -1,180 +1,175 @@
 /* @meta
 {
   "name": "ctrip/search",
-  "description": "携程旅行搜索 - 搜索目的地景点信息",
+  "description": "携程目的地搜索 (Ctrip destination search: name, type, displayType, city, province, country, score, lat/lon)",
   "domain": "www.ctrip.com",
   "args": {
-    "query": {"required": true, "description": "搜索关键词，如城市名或景点名"}
+    "query": {"required": true, "description": "搜索关键词，如城市名或景点名"},
+    "count": {"description": "可选，最多返回的结果条数（正整数；不传则返回 API 全部结果，最多 15 条）"}
   },
+  "capabilities": ["network"],
   "readOnly": true,
   "example": "bb-browser site ctrip/search \"三亚\""
 }
 */
 
-async function(args) {
-  const query = args.query;
-  if (!query) return {error: 'query is required'};
+async function ctripSearch(args) {
+  const query = typeof args.query === 'string' ? args.query.trim() : '';
+  if (!query) {
+    return {error: 'query is required', hint: 'Usage: bb-browser site ctrip/search "<keyword>"'};
+  }
 
-  // Strategy 1: Try the hotel/destination suggestion API (works in-browser with session)
+  // Optional client-side limit: the API ignores pageSize and always returns up to 15 items.
+  let count = null;
+  if (args.count !== undefined && args.count !== null && String(args.count).trim() !== '') {
+    const parsed = Number(args.count);
+    if (Number.isInteger(parsed) && parsed > 0) count = parsed;
+  }
+
+  const endpoint = 'https://m.ctrip.com/restapi/soa2/21881/json/gaHotelSearchEngine';
+  const openHint = 'Open https://www.ctrip.com in bb-browser so the request runs from the ctrip.com origin, then retry.';
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;
+
+  let resp;
   try {
-    const suggestUrl = 'https://m.ctrip.com/restapi/h5api/searchapp/search?action=onekeyali&keyword=' + encodeURIComponent(query);
-    const suggestResp = await fetch(suggestUrl, {credentials: 'include'});
-    if (suggestResp.ok) {
-      const suggestData = await suggestResp.json();
-      if (suggestData && (suggestData.data || suggestData.result)) {
-        const raw = suggestData.data || suggestData.result || suggestData;
-        return {query: query, source: 'suggest_api', data: raw};
+    resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {'content-type': 'application/json'},
+      credentials: 'include',
+      body: JSON.stringify({searchType: 'D', keyword: query, pageIndex: 1, pageSize: count || 15}),
+      signal: controller ? controller.signal : undefined
+    });
+  } catch (e) {
+    if (timer) clearTimeout(timer);
+    const reason = e && e.name === 'AbortError' ? 'timeout after 15000ms' : ((e && e.message) || String(e));
+    return {
+      error: 'Ctrip search request failed: ' + endpoint + ' (' + reason + ')',
+      hint: openHint,
+      action: 'bb-browser open https://www.ctrip.com'
+    };
+  }
+  if (timer) clearTimeout(timer);
+
+  if (!resp.ok) {
+    return {
+      error: 'Ctrip search request failed: ' + endpoint + ' (HTTP ' + resp.status + ')',
+      hint: 'Ctrip search API returned an HTTP error. ' + openHint,
+      action: 'bb-browser open https://www.ctrip.com'
+    };
+  }
+
+  let data;
+  try {
+    data = await resp.json();
+  } catch (e) {
+    return {
+      error: 'Ctrip search request failed: ' + endpoint + ' (invalid JSON response: ' + ((e && e.message) || String(e)) + ')',
+      hint: 'Ctrip may have returned an HTML error page or verification challenge. ' + openHint,
+      action: 'bb-browser open https://www.ctrip.com'
+    };
+  }
+
+  if (!data || typeof data !== 'object') {
+    return {
+      error: 'Ctrip search request failed: ' + endpoint + ' (empty or non-object JSON response)',
+      hint: openHint,
+      action: 'bb-browser open https://www.ctrip.com'
+    };
+  }
+
+  const apiErrorDetail = [];
+  if (data.ErrorCode !== undefined && data.ErrorCode !== 0) apiErrorDetail.push('ErrorCode ' + data.ErrorCode);
+  if (data.ErrorMsg) apiErrorDetail.push('ErrorMsg: ' + data.ErrorMsg);
+  const apiErrorSuffix = apiErrorDetail.length ? ' (' + apiErrorDetail.join(', ') + ')' : '';
+
+  if (data.Result !== true) {
+    return {
+      error: 'Ctrip search API error: request rejected' + apiErrorSuffix,
+      hint: 'Ctrip search API did not accept the request. ' + openHint,
+      action: 'bb-browser open https://www.ctrip.com'
+    };
+  }
+
+  const list = data.Response && Array.isArray(data.Response.searchResults) ? data.Response.searchResults : null;
+  if (!list) {
+    if (data.ErrorCode !== undefined && data.ErrorCode !== 0) {
+      return {
+        error: 'Ctrip search API error' + apiErrorSuffix,
+        hint: 'Ctrip search API returned an error envelope. ' + openHint,
+        action: 'bb-browser open https://www.ctrip.com'
+      };
+    }
+    return {
+      error: 'Ctrip search API error: unexpected response (missing Response.searchResults)' + apiErrorSuffix,
+      hint: openHint,
+      action: 'bb-browser open https://www.ctrip.com'
+    };
+  }
+
+  // Ctrip returns Result=true, ErrorCode=-1, searchResults=[] for a legitimate zero-match query.
+  // An empty array means "no results", not a failed request.
+  if (list.length === 0) {
+    return {
+      query: query,
+      source: 'gaHotelSearchEngine',
+      count: 0,
+      results: [],
+      message: 'No matching destinations or attractions found.'
+    };
+  }
+
+  if (data.ErrorCode !== undefined && data.ErrorCode !== 0) {
+    return {
+      error: 'Ctrip search API error' + apiErrorSuffix,
+      hint: 'Ctrip search API returned results with an error code. ' + openHint,
+      action: 'bb-browser open https://www.ctrip.com'
+    };
+  }
+
+  function pickCoord(item) {
+    const pairs = [
+      [item.gdLat, item.gdLon],
+      [item.gLat, item.gLon],
+      [item.lat, item.lon]
+    ];
+    for (const pair of pairs) {
+      const lat = Number(pair[0]);
+      const lon = Number(pair[1]);
+      if (Number.isFinite(lat) && Number.isFinite(lon) && lat !== 0 && lon !== 0) {
+        return {lat: lat, lon: lon};
       }
     }
-  } catch(e) { /* fall through */ }
+    return null;
+  }
 
-  // Strategy 2: Try the global search suggestion API
-  try {
-    const globalUrl = 'https://www.ctrip.com/m/i/webapp/search-result/?query=' + encodeURIComponent(query);
-    const globalResp = await fetch(globalUrl, {credentials: 'include'});
-    if (globalResp.ok) {
-      const text = await globalResp.text();
-      if (text.startsWith('{') || text.startsWith('[')) {
-        return {query: query, source: 'global_api', data: JSON.parse(text)};
-      }
-    }
-  } catch(e) { /* fall through */ }
-
-  // Strategy 3: Parse the hotel search results page
-  try {
-    const hotelUrl = 'https://hotels.ctrip.com/hotels/list?keyword=' + encodeURIComponent(query);
-    const hotelResp = await fetch(hotelUrl, {credentials: 'include'});
-    if (hotelResp.ok) {
-      const html = await hotelResp.text();
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(html, 'text/html');
-
-      // Try to extract embedded JSON data (Ctrip often puts initialState in scripts)
-      const scripts = doc.querySelectorAll('script');
-      for (const script of scripts) {
-        const text = script.textContent || '';
-        // Look for hotel list data in window.__INITIAL_STATE__ or similar
-        const stateMatch = text.match(/window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?\});?\s*(?:window\.|<\/script>|$)/);
-        if (stateMatch) {
-          try {
-            const state = JSON.parse(stateMatch[1]);
-            const hotelList = state.hotelList || state.list || state.hotels;
-            if (hotelList && Array.isArray(hotelList)) {
-              return {
-                query: query,
-                source: 'hotel_initial_state',
-                count: hotelList.length,
-                hotels: hotelList.slice(0, 15).map(h => ({
-                  name: h.hotelName || h.name,
-                  star: h.star,
-                  score: h.score,
-                  commentCount: h.commentCount,
-                  price: h.price || h.minPrice,
-                  address: h.address,
-                  url: h.url || h.detailUrl
-                }))
-              };
-            }
-          } catch(e) { /* JSON parse failed, continue */ }
-        }
-      }
-
-      // Fallback: parse hotel cards from DOM
-      const hotelCards = doc.querySelectorAll('[class*="hotel-card"], [class*="hotelList"], li[class*="list-item"], div[class*="hotel_new_list"]');
-      if (hotelCards.length > 0) {
-        const hotels = [];
-        hotelCards.forEach(card => {
-          const nameEl = card.querySelector('a[class*="name"], h2, [class*="hotel_name"]');
-          const scoreEl = card.querySelector('[class*="score"], [class*="rating"]');
-          const priceEl = card.querySelector('[class*="price"]');
-          const addrEl = card.querySelector('[class*="address"], [class*="location"]');
-          if (nameEl) {
-            hotels.push({
-              name: (nameEl.textContent || '').trim(),
-              score: scoreEl ? (scoreEl.textContent || '').trim() : '',
-              price: priceEl ? (priceEl.textContent || '').trim() : '',
-              address: addrEl ? (addrEl.textContent || '').trim() : ''
-            });
-          }
-        });
-        if (hotels.length > 0) {
-          return {query: query, source: 'hotel_html', count: hotels.length, hotels: hotels.slice(0, 15)};
-        }
-      }
-
-      // Last resort: extract any text content from the results area
-      const resultArea = doc.querySelector('#hotel_list, [class*="list-body"], [class*="result"], .searchresult');
-      if (resultArea) {
-        return {
-          query: query,
-          source: 'hotel_text',
-          text: (resultArea.textContent || '').replace(/\s+/g, ' ').trim().substring(0, 2000)
-        };
-      }
-    }
-  } catch(e) { /* fall through */ }
-
-  // Strategy 4: Try the travel guide / destination page via you.ctrip.com
-  try {
-    const guideUrl = 'https://you.ctrip.com/SearchSite/Default/Destination?keyword=' + encodeURIComponent(query);
-    const guideResp = await fetch(guideUrl, {credentials: 'include'});
-    if (guideResp.ok) {
-      const html = await guideResp.text();
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(html, 'text/html');
-
-      const items = doc.querySelectorAll('[class*="result"], [class*="dest-item"], li, .list_mod_item');
-      const results = [];
-      items.forEach(el => {
-        const linkEl = el.querySelector('a[href]');
-        const nameEl = el.querySelector('h2, h3, [class*="name"], [class*="title"]');
-        if (linkEl && nameEl) {
-          results.push({
-            name: (nameEl.textContent || '').trim(),
-            url: linkEl.getAttribute('href') || ''
-          });
-        }
-      });
-      if (results.length > 0) {
-        return {query: query, source: 'destination_search', count: results.length, results: results.slice(0, 15)};
-      }
-    }
-  } catch(e) { /* fall through */ }
-
-  // Strategy 5: Use site-wide search on ctrip.com
-  try {
-    const searchUrl = 'https://www.ctrip.com/global-search/result?keyword=' + encodeURIComponent(query);
-    const searchResp = await fetch(searchUrl, {credentials: 'include'});
-    if (searchResp.ok) {
-      const html = await searchResp.text();
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(html, 'text/html');
-
-      const allLinks = doc.querySelectorAll('a[href]');
-      const results = [];
-      allLinks.forEach(a => {
-        const text = (a.textContent || '').trim();
-        const href = a.getAttribute('href') || '';
-        if (text.length > 4 && text.length < 200 && href.includes('ctrip.com') && !href.includes('javascript:')) {
-          results.push({title: text, url: href});
-        }
-      });
-      if (results.length > 0) {
-        // deduplicate by title
-        const seen = new Set();
-        const unique = results.filter(r => {
-          if (seen.has(r.title)) return false;
-          seen.add(r.title);
-          return true;
-        });
-        return {query: query, source: 'global_search', count: unique.length, results: unique.slice(0, 20)};
-      }
-    }
-  } catch(e) { /* fall through */ }
+  const sliced = count ? list.slice(0, count) : list;
+  const results = sliced.map(function(item, index) {
+    const coord = pickCoord(item);
+    const rawScore = Number(item.cStar) || Number(item.commentScore) || 0;
+    const entry = {
+      rank: index + 1,
+      id: item.id !== undefined && item.id !== null ? String(item.id) : null,
+      name: item.displayName || item.word || item.eName || '',
+      type: item.type || '',
+      displayType: item.displayType || '',
+      cityName: item.cityName || '',
+      provinceName: item.provinceName || '',
+      countryName: item.countryName || '',
+      eName: item.eName || '',
+      score: rawScore > 0 ? rawScore : null,
+      lat: coord ? coord.lat : null,
+      lon: coord ? coord.lon : null
+    };
+    if (item.url) entry.url = item.url;
+    return entry;
+  });
 
   return {
     query: query,
-    error: 'No results found. Ctrip may require an active browser session on www.ctrip.com.',
-    hint: 'Open www.ctrip.com in bb-browser first, then retry.'
+    source: 'gaHotelSearchEngine',
+    count: results.length,
+    results: results
   };
 }
