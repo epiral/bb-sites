@@ -12,10 +12,69 @@
 */
 
 async function(args) {
-  const q = encodeURIComponent(args.query);
-  const resp = await fetch(`https://genius.com/api/search/multi?q=${q}`);
-  if (!resp.ok) return { error: 'HTTP ' + resp.status };
-  const data = await resp.json();
+  if (!args.query) return { error: 'Missing argument: query', hint: 'Provide a song or artist name to search' };
+
+  const endpoint = 'https://genius.com/api/search/multi';
+  const apiUrl = `${endpoint}?q=${encodeURIComponent(args.query)}`;
+
+  let status = 0;
+  let text = '';
+  try {
+    const resp = await fetch(apiUrl, { credentials: 'include' });
+    status = resp.status;
+    text = await resp.text();
+  } catch (err) {
+    const reason = (err && err.message) ? err.message : String(err);
+    return {
+      error: `Genius search request failed: ${reason} (${endpoint})`,
+      hint: 'Open https://genius.com in bb-browser, wait for the page to finish loading, then retry',
+      action: 'bb-browser open https://genius.com'
+    };
+  }
+
+  let data = null;
+  let parseFailed = false;
+  try {
+    data = JSON.parse(text);
+  } catch (err) {
+    parseFailed = true;
+  }
+
+  // Cloudflare challenge responses are HTML, not JSON. The API 403 page may use
+  // <title>Genius</title> rather than "Just a moment", so inspect the body as well.
+  const titleMatch = text.match(/<title[^>]*>([^<]*)<\/title>/i);
+  const title = titleMatch ? titleMatch[1] : '';
+  const challengeTitle = /just a moment|请稍候|attention required|checking your browser/i.test(title);
+  const challengeMarker = /__cf_chl|challenge-platform|cf-turnstile|cf-challenge|cloudflare|just a moment|请稍候|attention required/i.test(text);
+
+  if (parseFailed && (challengeTitle || challengeMarker)) {
+    return {
+      error: 'Cloudflare verification required',
+      hint: 'Open https://genius.com in bb-browser and complete the Cloudflare check until the normal page loads, then retry',
+      action: 'bb-browser open https://genius.com'
+    };
+  }
+
+  if (status < 200 || status >= 300) {
+    // Do not put 401/403 in the message/hint: the CLI treats those tokens as a login error.
+    return {
+      error: 'Genius API request failed',
+      status: status,
+      url: apiUrl,
+      hint: 'Open https://genius.com in bb-browser and confirm the search page loads normally, then retry',
+      action: 'bb-browser open https://genius.com'
+    };
+  }
+
+  if (parseFailed) {
+    return {
+      error: 'Genius API returned a non-JSON response',
+      status: status,
+      url: apiUrl,
+      hint: 'Open https://genius.com in bb-browser and confirm the search page loads normally, then retry',
+      action: 'bb-browser open https://genius.com'
+    };
+  }
 
   const sections = data?.response?.sections || [];
   const songSection = sections.find(s => s.type === 'song') || sections[0];
